@@ -87,6 +87,11 @@ jobs:
           sudo udevadm control --reload-rules || true
           sudo udevadm trigger --name-match=kvm || true
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          # On this runner image avdmanager creates AVDs under
+          # ~/.config/.android/avd, which the emulator does not search by
+          # default (found the hard way in the 2026-12-02 spike run).
+          # Pin ANDROID_AVD_HOME so creation and launch agree.
+          export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" "system-images;android-35;google_apis;x86_64"
           echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n spike -k "system-images;android-35;google_apis;x86_64" --device pixel_6

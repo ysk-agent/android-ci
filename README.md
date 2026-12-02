@@ -75,3 +75,21 @@ stores nothing.
   proxy. The Tailscale route is proven; the polling fallback is not needed.
 - Node discovery used the VM's own `tailscale status` peer list, so the
   session design does not depend on the Mac being reachable.
+
+### 2026-12-02 — Flutter interactive spike: HOT RELOAD PROVEN
+
+- Workflow `flutter-interactive-spike` (run 46826719992): the runner joined
+  the tailnet as `android-ci-flutter`, started sshd (key auth), installed
+  Flutter 3.50.1 and created a sample app. Moka's VM SSHed in over the
+  tailnet tunnel and worked inside the runner interactively.
+- Emulator pitfall: on this runner image `avdmanager` creates AVDs under
+  `~/.config/.android/avd`, which the emulator does not search by default,
+  so the first boot failed with "Unknown AVD name". Fixed live over SSH by
+  exporting `ANDROID_AVD_HOME`; the workflow now pins it from the start.
+- `flutter run -d emulator-5554` was kept resident in tmux. After editing
+  one line of `lib/main.dart` over SSH and sending `r` to the tmux
+  session, the log showed: `Reloaded 1 of 1051 libraries in 273ms
+  (compile: 36 ms, reload: 135 ms, reassemble: 63 ms)`. An emulator
+  screenshot confirmed the changed text was live in the running app.
+- Conclusion: an interactive Actions session makes Flutter's hot reload
+  usable from Moka's VM, which a batch/polling build server cannot do.
