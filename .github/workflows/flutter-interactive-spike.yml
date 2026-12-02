@@ -1,0 +1,137 @@
+name: flutter-interactive-spike
+
+# Interactive-session spike for Flutter development on a GitHub Actions
+# runner. The runner joins the tailnet as an ephemeral node, installs
+# Flutter, starts sshd (key auth only, Moka's VM public key), creates a
+# sample Flutter app, boots an Android emulator in the background, then
+# stays alive. Moka SSHes in over the tailnet, runs `flutter run` in a
+# tmux session, edits the code and sends `r` to prove hot reload works
+# inside an Actions runner.
+#
+# Success criterion: the `flutter run` log shows a successful hot reload
+# ("Reloaded ... of ... libraries") after a code change, with the reload
+# round-trip measured from the VM side.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lifetime_minutes:
+        description: "How long to keep the session alive (5-120)"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  interactive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check TS_AUTHKEY is configured
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if [ -z "$TS_AUTHKEY" ]; then
+            echo "::error::TS_AUTHKEY repository secret is not set."
+            exit 1
+          fi
+          echo "TS_AUTHKEY is present."
+
+      - name: Join tailnet
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: android-ci-flutter
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - name: Show Flutter version
+        run: flutter --version
+
+      - name: Create sample app
+        run: |
+          flutter create --project-name spike_app spike_app
+          cd spike_app && flutter pub get
+          echo "sample app ready at $GITHUB_WORKSPACE/spike_app"
+
+      - name: Start sshd for interactive access
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFrjmE8tlkKWk5BHDeD2nVjZ1Oml7VjK/HXPUuKWpxoZ hatch" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          fi
+          sudo apt-get install -y -qq tmux >/dev/null 2>&1 || true
+          sudo mkdir -p /run/sshd
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -E /tmp/sshd.log || sudo service ssh start || true
+          sleep 1
+          ss -ltn | grep ':22 ' || (echo "::error::sshd did not start"; cat /tmp/sshd.log || true; exit 1)
+          echo "sshd is listening"
+
+      - name: Boot Android emulator in background
+        run: |
+          cat > ~/boot-emulator.sh <<'EOS'
+          #!/bin/bash
+          exec > ~/emulator.log 2>&1
+          set -x
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "system-images;android-35;google_apis;x86_64"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n spike -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+          nohup "$SDK/emulator/emulator" -avd spike -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save > ~/emulator-run.log 2>&1 &
+          "$SDK/platform-tools/adb" wait-for-device
+          for i in $(seq 1 60); do
+            if [ "$("$SDK/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              echo "EMULATOR_BOOTED after ${i}0s-ish"
+              touch ~/emulator-ready
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "EMULATOR_BOOT_TIMEOUT"
+          exit 1
+          EOS
+          chmod +x ~/boot-emulator.sh
+          nohup ~/boot-emulator.sh >/dev/null 2>&1 &
+          echo "emulator boot started in background (log: ~/emulator.log)"
+
+      - name: Publish session info
+        run: |
+          IP=$(tailscale ip -4)
+          {
+            echo "## Flutter interactive spike"
+            echo ""
+            echo "- Tailnet IP: \`$IP\`"
+            echo "- SSH: \`runner@$IP\` (key auth, Moka VM key)"
+            echo "- Sample app: \`~/work/android-ci/android-ci/spike_app\` (runner workspace)"
+            echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
+            echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "TAILNET_IP=$IP"
+
+      - name: Stay alive
+        run: |
+          LIFE="${{ inputs.lifetime_minutes }}"
+          case "$LIFE" in (*[!0-9]*|'') LIFE=60;; esac
+          if [ "$LIFE" -lt 5 ]; then LIFE=5; fi
+          if [ "$LIFE" -gt 120 ]; then LIFE=120; fi
+          echo "Staying alive for $LIFE minutes."
+          for m in $(seq 1 "$LIFE"); do
+            sleep 60
+            EMU="booting"
+            [ -f ~/emulator-ready ] && EMU="ready"
+            echo "alive: minute $m/$LIFE emulator=$EMU - $(date -u +%H:%M:%S)"
+          done
+          echo "Lifetime over; job ends and the ephemeral node leaves the tailnet."
