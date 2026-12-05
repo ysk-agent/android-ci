@@ -2,9 +2,9 @@ name: flutter-interactive-spike
 
 # Interactive-session spike for Flutter development on a GitHub Actions
 # runner. The runner joins the tailnet as an ephemeral node, installs
-# Flutter, starts sshd (key auth only, Moka's VM public key), creates a
+# Flutter, starts sshd (key auth only, Moka and mio VM public keys), creates a
 # sample Flutter app, boots an Android emulator in the background, then
-# stays alive. Moka SSHes in over the tailnet, runs `flutter run` in a
+# stays alive. Moka or mio SSHes in over the tailnet, runs `flutter run` in a
 # tmux session, edits the code and sends `r` to prove hot reload works
 # inside an Actions runner.
 #
@@ -65,6 +65,7 @@ jobs:
         run: |
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFrjmE8tlkKWk5BHDeD2nVjZ1Oml7VjK/HXPUuKWpxoZ hatch" >> ~/.ssh/authorized_keys
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEc7bh0eN3H1a4JZFdMXlmXvB0/DY/zEfbrkA+ayLEHr mio" >> ~/.ssh/authorized_keys
           chmod 600 ~/.ssh/authorized_keys
           if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
             sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
@@ -119,7 +120,7 @@ jobs:
             echo "## Flutter interactive spike"
             echo ""
             echo "- Tailnet IP: \`$IP\`"
-            echo "- SSH: \`runner@$IP\` (key auth, Moka VM key)"
+            echo "- SSH: \`runner@$IP\` (key auth, Moka/mio VM key)"
             echo "- Sample app: \`~/work/android-ci/android-ci/spike_app\` (runner workspace)"
             echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
