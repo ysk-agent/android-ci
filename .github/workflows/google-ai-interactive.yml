@@ -90,8 +90,21 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          "$SDK/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis_playstore;x86_64"
-          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n gaioffer -k "system-images;android-34;google_apis_playstore;x86_64" --device pixel_6
+          # Newest first: try the latest Play system image and the latest
+          # Pixel profile this runner's tools actually offer, falling back
+          # one rung at a time. What was picked is recorded in ~/avd-choice
+          # and in the step summary, never assumed.
+          IMG=""
+          for cand in "system-images;android-36;google_apis_playstore;x86_64" "system-images;android-35;google_apis_playstore;x86_64" "system-images;android-34;google_apis_playstore;x86_64"; do
+            if "$SDK/cmdline-tools/latest/bin/sdkmanager" "$cand"; then IMG="$cand"; break; fi
+          done
+          [ -n "$IMG" ] || { echo "NO_PLAY_SYSTEM_IMAGE_AVAILABLE"; exit 1; }
+          DEV=""
+          for cand in pixel_10_pro_xl pixel_10_pro pixel_10 pixel_9_pro_xl pixel_9_pro pixel_9 pixel_8_pro pixel_6; do
+            if echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n gaioffer -k "$IMG" --device "$cand"; then DEV="$cand"; break; fi
+          done
+          [ -n "$DEV" ] || { echo "NO_PIXEL_PROFILE_AVAILABLE"; exit 1; }
+          echo "image=$IMG device=$DEV" | tee ~/avd-choice
           nohup "$SDK/emulator/emulator" -avd gaioffer -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save -writable-system > ~/emulator-run.log 2>&1 &
           "$SDK/platform-tools/adb" wait-for-device
           for i in $(seq 1 60); do
@@ -123,7 +136,7 @@ jobs:
             echo "- SSH: \`runner@$IP\` (key auth, Moka/mio VM key)"
             echo "- Skill repo: \`~/google-ai-offer-subscription\`"
             echo "- rootAVD: \`~/rootAVD\` (interactive rooting attempt only)"
-            echo "- AVD: \`gaioffer\` = android-34 google_apis_playstore x86_64, pixel_6, -writable-system"
+            echo "- AVD: \`gaioffer\` = newest available google_apis_playstore x86_64 + newest Pixel profile (see \`~/avd-choice\` on the runner), -writable-system"
             echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
             echo "- Scope: --check / --list only; no sign-in and no subscription action by this workflow"
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
