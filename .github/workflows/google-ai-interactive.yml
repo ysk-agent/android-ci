@@ -101,12 +101,15 @@ jobs:
           "$SDK/platform-tools/adb" kill-server >/dev/null 2>&1 || true
           ls -l ~/.android/adbkey.pub
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
-          # Newest first: try the latest Play system image and the latest
-          # Pixel profile this runner's tools actually offer, falling back
-          # one rung at a time. What was picked is recorded in ~/avd-choice
-          # and in the step summary, never assumed.
+          # Pinned to android-33 (Yosuke's decision, 2026-12-06): the
+          # rootAVD CompatibilityChart records working Magisk ramdisk
+          # patches only up to API 33 Play images; API 34+ is unlisted.
+          # Root is the gating prerequisite, so the image is chosen for
+          # proven rootAVD support, not for newness. The Pixel profile
+          # still falls back one rung at a time. What was picked is
+          # recorded in ~/avd-choice and in the step summary, never assumed.
           IMG=""
-          for cand in "system-images;android-36;google_apis_playstore;x86_64" "system-images;android-35;google_apis_playstore;x86_64" "system-images;android-34;google_apis_playstore;x86_64"; do
+          for cand in "system-images;android-33;google_apis_playstore;x86_64"; do
             if "$SDK/cmdline-tools/latest/bin/sdkmanager" "$cand"; then IMG="$cand"; break; fi
           done
           [ -n "$IMG" ] || { echo "NO_PLAY_SYSTEM_IMAGE_AVAILABLE"; exit 1; }
@@ -152,7 +155,7 @@ jobs:
             echo "- SSH: \`runner@$IP\` (key auth, Moka/mio VM key)"
             echo "- Skill repo: \`~/google-ai-offer-subscription\`"
             echo "- rootAVD: \`~/rootAVD\` (interactive rooting attempt only)"
-            echo "- AVD: \`gaioffer\` = newest available google_apis_playstore x86_64 + newest Pixel profile (see \`~/avd-choice\` on the runner), -writable-system"
+            echo "- AVD: \`gaioffer\` = android-33 google_apis_playstore x86_64 (pinned for rootAVD chart support) + newest Pixel profile offered (see \`~/avd-choice\` on the runner), -writable-system"
             echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
             echo "- Scope: --check / --list only; no sign-in and no subscription action by this workflow"
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
