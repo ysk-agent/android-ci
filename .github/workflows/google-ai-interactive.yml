@@ -1,0 +1,146 @@
+name: google-ai-interactive
+
+# Interactive session for verifying the google-ai-offer-subscription skill
+# (--check / --list only) on a Linux host, following the
+# flutter-interactive-spike pattern: the runner joins the tailnet as an
+# ephemeral node, starts sshd (key auth only, Moka and mio VM public keys),
+# boots a Google Play system-image emulator in the background, prepares the
+# host-side tooling, then stays alive for interactive work over SSH.
+#
+# Why a Play image: the skill needs BOTH root and a working Play Store
+# (com.android.vending) for Billing. Play images are production builds, so
+# `adb root` does not work out of the box; rootAVD is cloned into the
+# session so rooting (Magisk ramdisk patch + reboot) can be attempted
+# interactively and its result recorded, instead of being assumed.
+#
+# No Google account is signed in by this workflow and no subscription
+# action is taken. Account sign-in, if any, is done interactively by the
+# user inside the session, on a throwaway account only. The runner and
+# its emulator userdata are destroyed when the job ends.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lifetime_minutes:
+        description: "How long to keep the session alive (5-120)"
+        required: false
+        default: "60"
+
+permissions:
+  contents: read
+
+jobs:
+  interactive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check TS_AUTHKEY is configured
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+        run: |
+          if [ -z "$TS_AUTHKEY" ]; then
+            echo "::error::TS_AUTHKEY repository secret is not set."
+            exit 1
+          fi
+          echo "TS_AUTHKEY is present."
+
+      - name: Join tailnet
+        uses: tailscale/github-action@v4
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+          hostname: android-ci-gaioffer
+
+      - name: Prepare host tooling for the skill
+        run: |
+          python3 --version
+          python3 -m pip install --user "frida==16.5.9"
+          python3 -c "import frida; print('frida', frida.__version__)"
+          git clone --depth 1 https://github.com/wc4440222/google-ai-offer-subscription.git ~/google-ai-offer-subscription
+          git clone --depth 1 https://github.com/newbit1/rootAVD.git ~/rootAVD || true
+          ls ~/google-ai-offer-subscription/scripts
+
+      - name: Start sshd for interactive access
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFrjmE8tlkKWk5BHDeD2nVjZ1Oml7VjK/HXPUuKWpxoZ hatch" >> ~/.ssh/authorized_keys
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEc7bh0eN3H1a4JZFdMXlmXvB0/DY/zEfbrkA+ayLEHr mio" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          fi
+          sudo apt-get install -y -qq tmux >/dev/null 2>&1 || true
+          sudo mkdir -p /run/sshd
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -E /tmp/sshd.log || sudo service ssh start || true
+          sleep 1
+          ss -ltn | grep ':22 ' || (echo "::error::sshd did not start"; cat /tmp/sshd.log || true; exit 1)
+          echo "sshd is listening"
+
+      - name: Boot Play-image emulator in background
+        run: |
+          cat > ~/boot-emulator.sh <<'EOS'
+          #!/bin/bash
+          exec > ~/emulator.log 2>&1
+          set -x
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
+          yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+          "$SDK/cmdline-tools/latest/bin/sdkmanager" "system-images;android-34;google_apis_playstore;x86_64"
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n gaioffer -k "system-images;android-34;google_apis_playstore;x86_64" --device pixel_6
+          nohup "$SDK/emulator/emulator" -avd gaioffer -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save -writable-system > ~/emulator-run.log 2>&1 &
+          "$SDK/platform-tools/adb" wait-for-device
+          for i in $(seq 1 60); do
+            if [ "$("$SDK/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+              echo "EMULATOR_BOOTED after ~${i}0s polling"
+              "$SDK/platform-tools/adb" shell getprop ro.build.fingerprint || true
+              "$SDK/platform-tools/adb" shell pm list packages | grep -E 'com.android.vending|subscriptions.red' || true
+              "$SDK/platform-tools/adb" root || true
+              "$SDK/platform-tools/adb" shell id || true
+              touch ~/emulator-ready
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "EMULATOR_BOOT_TIMEOUT"
+          exit 1
+          EOS
+          chmod +x ~/boot-emulator.sh
+          nohup ~/boot-emulator.sh >/dev/null 2>&1 &
+          echo "emulator boot started in background (log: ~/emulator.log)"
+
+      - name: Publish session info
+        run: |
+          IP=$(tailscale ip -4)
+          {
+            echo "## Google AI offer interactive session"
+            echo ""
+            echo "- Tailnet IP: \`$IP\`"
+            echo "- SSH: \`runner@$IP\` (key auth, Moka/mio VM key)"
+            echo "- Skill repo: \`~/google-ai-offer-subscription\`"
+            echo "- rootAVD: \`~/rootAVD\` (interactive rooting attempt only)"
+            echo "- AVD: \`gaioffer\` = android-34 google_apis_playstore x86_64, pixel_6, -writable-system"
+            echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
+            echo "- Scope: --check / --list only; no sign-in and no subscription action by this workflow"
+            echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "TAILNET_IP=$IP"
+
+      - name: Stay alive
+        run: |
+          LIFE="${{ inputs.lifetime_minutes }}"
+          case "$LIFE" in (*[!0-9]*|'') LIFE=60;; esac
+          if [ "$LIFE" -lt 5 ]; then LIFE=5; fi
+          if [ "$LIFE" -gt 120 ]; then LIFE=120; fi
+          echo "Staying alive for $LIFE minutes."
+          for m in $(seq 1 "$LIFE"); do
+            sleep 60
+            EMU="booting"
+            [ -f ~/emulator-ready ] && EMU="ready"
+            echo "alive: minute $m/$LIFE emulator=$EMU - $(date -u +%H:%M:%S)"
+          done
+          echo "Lifetime over; job ends and the ephemeral node leaves the tailnet."
