@@ -129,6 +129,11 @@ jobs:
       - name: Publish session info
         run: |
           IP=$(tailscale ip -4)
+          # Mac-independent discovery: the step summary needs a human in
+          # the web UI and in-progress job logs are not downloadable, so
+          # the IP is also uploaded as a run artifact (next steps), which
+          # is readable through the GitHub API while the job is alive.
+          printf 'ip=%s\nhostname=android-ci-gaioffer\nrun=%s\n' "$IP" "${{ github.run_id }}" > ~/session-info.txt
           {
             echo "## Google AI offer interactive session"
             echo ""
@@ -142,6 +147,25 @@ jobs:
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "TAILNET_IP=$IP"
+
+      - name: Upload session info artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: session-info-${{ github.run_id }}
+          path: ~/session-info.txt
+          retention-days: 1
+
+      - name: Upload AVD choice artifact
+        run: |
+          for i in $(seq 1 36); do [ -f ~/avd-choice ] && break; sleep 5; done
+          [ -f ~/avd-choice ] || echo "image=unknown device=unknown (boot script still running)" > ~/avd-choice
+          cat ~/avd-choice
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: avd-choice-${{ github.run_id }}
+          path: ~/avd-choice
+          retention-days: 1
 
       - name: Stay alive
         run: |
