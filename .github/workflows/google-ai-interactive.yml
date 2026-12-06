@@ -89,6 +89,17 @@ jobs:
           sudo udevadm trigger --name-match=kvm || true
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
+          # Play images are production builds (ro.adb.secure=1): the
+          # emulator takes the host adb key from ~/.android/adbkey.pub at
+          # first boot and stores the authorised set in userdata. If the
+          # key is only generated while the emulator is already starting
+          # (the adb daemon's first run), the stored set is empty and the
+          # device stays "unauthorized" until a -wipe-data reboot
+          # (measured 2026-12-06, run 47626891446). Generate the key
+          # BEFORE the first emulator launch.
+          "$SDK/platform-tools/adb" start-server >/dev/null 2>&1 || true
+          "$SDK/platform-tools/adb" kill-server >/dev/null 2>&1 || true
+          ls -l ~/.android/adbkey.pub
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           # Newest first: try the latest Play system image and the latest
           # Pixel profile this runner's tools actually offer, falling back
