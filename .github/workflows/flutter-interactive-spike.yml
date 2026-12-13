@@ -6,7 +6,9 @@ name: flutter-interactive-spike
 # sample Flutter app, boots an Android emulator in the background, then
 # stays alive. Moka or mio SSHes in over the tailnet, runs `flutter run` in a
 # tmux session, edits the code and sends `r` to prove hot reload works
-# inside an Actions runner.
+# inside an Actions runner. The emulator uses a moto g05 hardware profile
+# (720x1604, 264 dpi, 4 GB RAM, Android 15 / API 35) to match Yosuke's
+# real device (moto g05).
 #
 # Success criterion: the `flutter run` log shows a successful hot reload
 # ("Reloaded ... of ... libraries") after a code change, with the reload
@@ -98,8 +100,28 @@ jobs:
           export ANDROID_AVD_HOME="$HOME/.config/.android/avd"
           yes | "$SDK/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
           "$SDK/cmdline-tools/latest/bin/sdkmanager" "system-images;android-35;google_apis;x86_64"
-          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n spike -k "system-images;android-35;google_apis;x86_64" --device pixel_6
-          nohup "$SDK/emulator/emulator" -avd spike -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save > ~/emulator-run.log 2>&1 &
+          # moto g05 hardware profile (Yosuke's real device, 2026-12-13):
+          # 6.67" IPS LCD, 720x1604, ~264 ppi, 90 Hz, Helio G81 Extreme,
+          # 4 GB RAM, Android 15 (API 35). Sources: motorola.com product
+          # page (6.7" display, Helio G81 Extreme, 4 GB RAM, 5200 mAh,
+          # 90 Hz) and Motorola help (Android 15); 720x1604 / 264 ppi
+          # from the spec sheets (nanoreview, BT Business Direct, ICEcat).
+          # pixel_6 is only the base device template: it carries the
+          # x86_64 ABI the system image needs. The effective profile is
+          # forced below via config.ini (720 px at 264 dpi is a 6.67"
+          # diagonal: sqrt((720/264)^2 + (1604/264)^2) = 6.66").
+          echo no | "$SDK/cmdline-tools/latest/bin/avdmanager" create avd -n moto-g05 -k "system-images;android-35;google_apis;x86_64" --device pixel_6
+          AVD_DIR="$ANDROID_AVD_HOME/moto-g05.avd"
+          for kv in "hw.lcd.width=720" "hw.lcd.height=1604" "hw.lcd.density=264" "hw.ramSize=4096" "hw.device.name=moto g05" "hw.device.manufacturer=Motorola"; do
+            k="${kv%%=*}"
+            if grep -q "^${k}=" "$AVD_DIR/config.ini"; then
+              sed -i "s|^${k}=.*|${kv}|" "$AVD_DIR/config.ini"
+            else
+              echo "$kv" >> "$AVD_DIR/config.ini"
+            fi
+          done
+          grep -E '^(hw.lcd.width|hw.lcd.height|hw.lcd.density|hw.ramSize|hw.device.name|hw.device.manufacturer)=' "$AVD_DIR/config.ini"
+          nohup "$SDK/emulator/emulator" -avd moto-g05 -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot-save > ~/emulator-run.log 2>&1 &
           "$SDK/platform-tools/adb" wait-for-device
           for i in $(seq 1 60); do
             if [ "$("$SDK/platform-tools/adb" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
@@ -126,9 +148,38 @@ jobs:
             echo "- SSH: \`runner@$IP\` (key auth, Moka/mio VM key)"
             echo "- Sample app: \`~/work/android-ci/android-ci/spike_app\` (runner workspace)"
             echo "- Emulator log: \`~/emulator.log\`, ready flag: \`~/emulator-ready\`"
+            echo "- Emulator: AVD \`moto-g05\` (moto g05 profile: 720x1604, 264 dpi, 4 GB RAM, Android 15 / API 35)"
             echo "- Lifetime: ${{ inputs.lifetime_minutes }} minutes from job start"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "TAILNET_IP=$IP"
+
+      - name: Verify emulator matches moto g05
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          ADB="$SDK/platform-tools/adb"
+          # The boot script runs in the background; wait for its ready flag.
+          for i in $(seq 1 90); do
+            [ -f ~/emulator-ready ] && break
+            sleep 10
+          done
+          if [ ! -f ~/emulator-ready ]; then
+            echo "::error::emulator did not boot (no ~/emulator-ready after ~15 min)"
+            tail -n 50 ~/emulator.log || true
+            exit 1
+          fi
+          {
+            echo "### Emulator profile (moto g05)"
+            echo ""
+            echo "- AVD: \`moto-g05\`"
+            echo "- Size: \`$("$ADB" shell wm size | tr -d '\r')\`"
+            echo "- Density: \`$("$ADB" shell wm density | tr -d '\r')\`"
+            echo "- SDK: \`$("$ADB" shell getprop ro.build.version.sdk | tr -d '\r')\`"
+            echo "- Android: \`$("$ADB" shell getprop ro.build.version.release | tr -d '\r')\`"
+            echo "- Model: \`$("$ADB" shell getprop ro.product.model | tr -d '\r')\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          "$ADB" shell wm size
+          "$ADB" shell wm density
+          "$ADB" shell getprop ro.build.version.sdk ro.build.version.release ro.product.model
 
       - name: Stay alive
         run: |
