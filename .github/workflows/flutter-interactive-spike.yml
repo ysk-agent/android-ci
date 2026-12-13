@@ -179,7 +179,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           "$ADB" shell wm size
           "$ADB" shell wm density
-          "$ADB" shell getprop ro.build.version.sdk ro.build.version.release ro.product.model
+          # getprop takes at most one property name per call.
+          "$ADB" shell getprop ro.build.version.sdk
+          "$ADB" shell getprop ro.build.version.release
+          "$ADB" shell getprop ro.product.model
 
       - name: Stay alive
         run: |
