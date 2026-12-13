@@ -49,7 +49,10 @@ jobs:
       - name: Set up Flutter
         uses: subosito/flutter-action@v2
         with:
-          channel: stable
+          # Pinned to 3.50.1 to match the VM golden environment and the
+          # vertical-browser CI build pin (was: channel stable, which
+          # drifted to 3.50.3 in the 2026-12-13 v0.1.2 session).
+          flutter-version: "3.50.1"
           cache: true
 
       - name: Show Flutter version
