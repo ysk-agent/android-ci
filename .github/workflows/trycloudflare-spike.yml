@@ -1,0 +1,99 @@
+name: trycloudflare-spike
+
+# Minimal trycloudflare trial: prove a GitHub Actions runner can be reached
+# via a Cloudflare quick tunnel (trycloudflare.com) without Tailscale.
+# No Flutter, no emulator, no Tailscale. sshd (key auth only) + cloudflared
+# only, then stay alive so the VM can SSH in via the tunnel hostname.
+#
+# Success criterion: the step summary shows a *.trycloudflare.com hostname
+# and the VM can `ssh runner@<host>` via `cloudflared access ssh`.
+
+on:
+  workflow_dispatch:
+    inputs:
+      lifetime_minutes:
+        description: "How long to keep the session alive (5-60)"
+        required: false
+        default: "30"
+
+permissions:
+  contents: read
+
+jobs:
+  trycloudflare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start sshd for interactive access
+        run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFrjmE8tlkKWk5BHDeD2nVjZ1Oml7VjK/HXPUuKWpxoZ hatch" >> ~/.ssh/authorized_keys
+          echo "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEc7bh0eN3H1a4JZFdMXlmXvB0/DY/zEfbrkA+ayLEHr mio" >> ~/.ssh/authorized_keys
+          chmod 600 ~/.ssh/authorized_keys
+          if ! command -v sshd >/dev/null 2>&1 && [ ! -x /usr/sbin/sshd ]; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq openssh-server
+          fi
+          sudo mkdir -p /run/sshd
+          sudo ssh-keygen -A
+          sudo /usr/sbin/sshd -E /tmp/sshd.log || sudo service ssh start || true
+          sleep 1
+          ss -ltn | grep ':22 ' || (echo "::error::sshd did not start"; cat /tmp/sshd.log || true; exit 1)
+          echo "sshd is listening"
+
+      - name: Start trycloudflare tunnel (trial only)
+        run: |
+          set -e
+          mkdir -p /tmp/cloudflared
+          curl -fsSL -o /tmp/cloudflared/cloudflared \
+            https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64
+          chmod +x /tmp/cloudflared/cloudflared
+          /tmp/cloudflared/cloudflared --version
+          nohup /tmp/cloudflared/cloudflared tunnel \
+            --url ssh://localhost:22 \
+            --protocol http2 \
+            --logfile /tmp/cloudflared/ssh.log \
+            --metrics localhost:45678 \
+            > /tmp/cloudflared/stdout.log 2>&1 &
+          echo $! > /tmp/cloudflared/pid
+          echo "cloudflared pid $(cat /tmp/cloudflared/pid)"
+          HOST=""
+          for i in $(seq 1 30); do
+            if grep -m1 -oE 'https://[a-z0-9-]+\.trycloudflare\.com' \
+              /tmp/cloudflared/ssh.log > /tmp/cloudflared/host.txt 2>/dev/null; then
+              HOST=$(sed -E 's#https?://##' /tmp/cloudflared/host.txt)
+              break
+            fi
+            sleep 2
+          done
+          if [ -z "$HOST" ]; then
+            echo "::error::trycloudflare host not found"
+            echo "--- ssh.log ---"
+            cat /tmp/cloudflared/ssh.log || true
+            echo "--- stdout.log ---"
+            cat /tmp/cloudflared/stdout.log || true
+            exit 1
+          fi
+          echo "TRY_HOST=$HOST"
+          {
+            echo "## trycloudflare (trial)"
+            echo ""
+            echo "- SSH host: \`$HOST\`"
+            echo "- From VM: \`ssh -o ProxyCommand=\"cloudflared access ssh --hostname %h\" runner@$HOST\`"
+            echo "- Tunnel log: \`/tmp/cloudflared/ssh.log\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "trycloudflare ready: $HOST"
+
+      - name: Stay alive
+        run: |
+          LIFE="${{ inputs.lifetime_minutes }}"
+          case "$LIFE" in (*[!0-9]*|'') LIFE=30;; esac
+          if [ "$LIFE" -lt 5 ]; then LIFE=5; fi
+          if [ "$LIFE" -gt 60 ]; then LIFE=60; fi
+          echo "Staying alive for $LIFE minutes."
+          for m in $(seq 1 "$LIFE"); do
+            sleep 60
+            echo "alive: minute $m/$LIFE - $(date -u +%H:%M:%S)"
+          done
+          echo "Lifetime over; job ends and the trycloudflare hostname dies with it."
